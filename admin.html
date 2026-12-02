@@ -225,6 +225,32 @@
             </div>
           </div>
 
+          <div class="ad-card">
+            <div class="ad-card-title">アプリバージョン管理</div>
+            <p class="ad-empty" style="text-align:left;padding:0 0 10px;">
+              PWA/kintoneウィジェットのコードを更新したあと、ここで新しいバージョン文字列を
+              反映すると、古いバージョンのまま開きっぱなしのタブ・アプリに自動で強制リロードがかかります。
+              各コード内の <code>APP_VERSION</code> / <code>WIDGET_VERSION</code> の値と必ず一致させてください。
+            </p>
+            <div style="display:flex; flex-direction:column; gap:12px; max-width:420px;">
+              <div>
+                <label class="form-label">PWA (/app_version/pwa) 現在値: <b id="ad-ver-pwa-current">–</b></label>
+                <div style="display:flex; gap:8px;">
+                  <input class="form-input" id="ad-ver-pwa-input" type="text" placeholder="例: 20261202-1">
+                  <button class="ad-csv-btn" id="ad-ver-pwa-btn" style="margin-left:0;white-space:nowrap;">反映</button>
+                </div>
+              </div>
+              <div>
+                <label class="form-label">kintoneウィジェット (/app_version/widget) 現在値: <b id="ad-ver-widget-current">–</b></label>
+                <div style="display:flex; gap:8px;">
+                  <input class="form-input" id="ad-ver-widget-input" type="text" placeholder="例: 20261202-1">
+                  <button class="ad-csv-btn" id="ad-ver-widget-btn" style="margin-left:0;white-space:nowrap;">反映</button>
+                </div>
+              </div>
+            </div>
+            <div class="ad-empty" id="ad-ver-status" style="text-align:left;padding-top:10px;"></div>
+          </div>
+
         </div>
       </div>
     </div>
@@ -244,6 +270,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 <script>
 'use strict';
 
@@ -493,9 +520,41 @@ const downloadCSV = () => {
 };
 el('ad-csv-btn').addEventListener('click', downloadCSV);
 
+/* ---- アプリバージョン管理 ---- */
+const loadVersionInfo = async () => {
+  try {
+    const [pwaSnap, widgetSnap] = await Promise.all([
+      firebase.database().ref('app_version/pwa').get(),
+      firebase.database().ref('app_version/widget').get(),
+    ]);
+    el('ad-ver-pwa-current').textContent = pwaSnap.val() || '(未設定)';
+    el('ad-ver-widget-current').textContent = widgetSnap.val() || '(未設定)';
+  } catch (e) {
+    el('ad-ver-status').textContent = `現在値の取得に失敗しました: ${e.message}`;
+  }
+};
+
+const setVersion = async (key, inputId, currentId) => {
+  const value = el(inputId).value.trim();
+  const status = el('ad-ver-status');
+  if (!value) { status.textContent = 'バージョン文字列を入力してください'; return; }
+  status.textContent = '反映中…';
+  try {
+    await firebase.database().ref(`app_version/${key}`).set(value);
+    el(currentId).textContent = value;
+    el(inputId).value = '';
+    status.textContent = `${key === 'pwa' ? 'PWA' : 'kintoneウィジェット'}のバージョンを ${value} に更新しました。該当コードが動いている端末は自動で更新されます。`;
+  } catch (e) {
+    status.textContent = `反映に失敗しました: ${e.message}`;
+  }
+};
+el('ad-ver-pwa-btn').addEventListener('click', () => setVersion('pwa', 'ad-ver-pwa-input', 'ad-ver-pwa-current'));
+el('ad-ver-widget-btn').addEventListener('click', () => setVersion('widget', 'ad-ver-widget-input', 'ad-ver-widget-current'));
+
 const loadStats = async () => {
   const firstLoad = el('ad-content').classList.contains('hidden');
   show('ad-loading', firstLoad);
+  loadVersionInfo();
   try {
     const idToken = await firebase.auth().currentUser.getIdToken();
     const res = await fetch(`${CONFIG.PROXY_ENDPOINTS.adminStats}?days=${currentDays}`, {
