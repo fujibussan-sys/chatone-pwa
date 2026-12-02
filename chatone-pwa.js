@@ -13,6 +13,10 @@
 /* ============================================================
  *  CONFIG — ★ここを環境に合わせて書き換えてください★
  * ============================================================ */
+// デプロイのたびに変更する。/app_version/pwa の値と一致しない間は
+// 強制リロードがかかり続けるため、このファイルを配信する前に必ずRTDB側も更新すること。
+const APP_VERSION = '20261202-1';
+
 const CONFIG = {
   KINTONE_SUBDOMAIN: 'fujibussan', // xxx.cybozu.com の xxx 部分
 
@@ -418,6 +422,7 @@ const initFirebase = async () => {
  * ============================================================ */
 const fb = {
   roomsRef:    ()         => _fbFn.ref('rooms'),
+  appVersionRef: ()       => _fbFn.ref('app_version/pwa'),
   roomRef:     id         => _fbFn.ref(`rooms/${id}`),
   messagesRef: id         => _fbFn.ref(`messages/${id}`),
   messageRef:  (rid,mid)  => _fbFn.ref(`messages/${rid}/${mid}`),
@@ -546,6 +551,32 @@ const registerSW = async () => {
       }
     });
   } catch(e) { console.error('[SW]', e); }
+};
+
+/* ============================================================
+ *  強制アップデート
+ *  kintoneウィジェットと違い、PWAはタブ/アプリを閉じずに長時間起動し
+ *  続けることが多く、修正版を配っても古いコードが動き続けてしまう
+ *  （RTDBの.on('value')のような重い処理が残っていると転送量が増え続ける
+ *  原因になる）。/app_version/pwa をデプロイ毎に更新することで、
+ *  古いバージョンのクライアントに強制リロードをかけて確実に入れ替える。
+ * ============================================================ */
+const forceReload = async () => {
+  showToast('新しいバージョンがあります。更新します…', 'info');
+  try {
+    const regs = await navigator.serviceWorker?.getRegistrations?.() || [];
+    await Promise.all(regs.map(r => r.unregister()));
+    const keys = await caches?.keys?.() || [];
+    await Promise.all(keys.map(k => caches.delete(k)));
+  } catch (e) { console.warn('[forceReload] キャッシュ削除に失敗:', e); }
+  setTimeout(() => location.reload(), 1500);
+};
+
+const watchAppVersion = () => {
+  fb.appVersionRef().on('value', snap => {
+    const remote = snap.val();
+    if (remote && remote !== APP_VERSION) forceReload();
+  });
 };
 
 const setupFCM = async () => {
@@ -786,6 +817,7 @@ const startApp = async () => {
   setSplashStatus('接続中…');
   try {
     await initFirebase();
+    watchAppVersion();
 
     const root = document.getElementById('app-root');
     root.innerHTML = '';
