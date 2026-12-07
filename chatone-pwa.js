@@ -15,7 +15,7 @@
  * ============================================================ */
 // デプロイのたびに変更する。/app_version/pwa の値と一致しない間は
 // 強制リロードがかかり続けるため、このファイルを配信する前に必ずRTDB側も更新すること。
-const APP_VERSION = '20261202-1';
+const APP_VERSION = '20261208-1';
 
 const CONFIG = {
   KINTONE_SUBDOMAIN: 'fujibussan', // xxx.cybozu.com の xxx 部分
@@ -422,6 +422,7 @@ const initFirebase = async () => {
  * ============================================================ */
 const fb = {
   roomsRef:    ()         => _fbFn.ref('rooms'),
+  userRoomsRef: code      => _fbFn.ref(`user_rooms/${userKey(code)}`),
   appVersionRef: ()       => _fbFn.ref('app_version/pwa'),
   roomRef:     id         => _fbFn.ref(`rooms/${id}`),
   messagesRef: id         => _fbFn.ref(`messages/${id}`),
@@ -1360,12 +1361,17 @@ const attachRoomsListener = () => {
   state._roomsListener?.();
   const user = state.currentUser;
 
-  // 変更があった部屋1件分だけを受け取るようにする（.on('value')だと、誰か1人が
-  // メッセージを送るたびに全ルームのデータを全員の端末に再送信してしまい、
-  // Realtime Databaseの転送量コストが利用規模に応じて掛け算で膨らんでいたため）。
+  // 「自分が参加しているトークIDだけ」を/user_roomsから受け取り、トークごとに
+  // 個別のリスナーを張る（/rooms全体にリスナーを張ると、無関係な人の端末にも
+  // 全トークの更新が配信されてから捨てられる構造になり、接続人数に比例して
+  // Realtime Databaseの転送量が膨らんでいたため）。
+  const rerender = () => {
+    updateTitleBadge();
+    renderRoomList(state.rooms, document.getElementById('room-search')?.value||'');
+  };
+
   const handleRoomUpsert = room => {
     const id = room.id;
-    if (!hasMember(room.members,user.code)) { delete state.rooms[id]; delete state._prevRooms[id]; return; }
     const prev = state._prevRooms[id];
     const prevU = prev ? unreadCount(prev,user.code) : 0;
     const nowU  = unreadCount(room,user.code);
@@ -1377,20 +1383,39 @@ const attachRoomsListener = () => {
     state._prevRooms[id] = {...room};
     state.rooms[id] = room;
   };
-  const rerender = () => {
-    updateTitleBadge();
-    renderRoomList(state.rooms, document.getElementById('room-search')?.value||'');
-  };
-  const onChild = snap => { handleRoomUpsert({ id:snap.key, ...snap.val() }); rerender(); };
-  const onRemoved = snap => { delete state.rooms[snap.key]; delete state._prevRooms[snap.key]; rerender(); };
 
-  fb.roomsRef().on('child_added', onChild);
-  fb.roomsRef().on('child_changed', onChild);
-  fb.roomsRef().on('child_removed', onRemoved);
+  const roomCallbacks = {}; // roomId -> value callback
+
+  const attachRoomListener = roomId => {
+    if (roomCallbacks[roomId]) return;
+    const cb = snap => {
+      const val = snap.val();
+      if (!val) { delete state.rooms[roomId]; delete state._prevRooms[roomId]; rerender(); return; }
+      handleRoomUpsert({ id:roomId, ...val });
+      rerender();
+    };
+    roomCallbacks[roomId] = cb;
+    fb.roomRef(roomId).on('value', cb);
+  };
+  const detachRoomListener = roomId => {
+    if (!roomCallbacks[roomId]) return;
+    fb.roomRef(roomId).off('value', roomCallbacks[roomId]);
+    delete roomCallbacks[roomId];
+    delete state.rooms[roomId];
+    delete state._prevRooms[roomId];
+  };
+
+  const userRoomsRef = fb.userRoomsRef(user.code);
+  const onUserRoomAdded   = snap => attachRoomListener(snap.key);
+  const onUserRoomRemoved = snap => { detachRoomListener(snap.key); rerender(); };
+
+  userRoomsRef.on('child_added', onUserRoomAdded);
+  userRoomsRef.on('child_removed', onUserRoomRemoved);
+
   state._roomsListener = () => {
-    fb.roomsRef().off('child_added', onChild);
-    fb.roomsRef().off('child_changed', onChild);
-    fb.roomsRef().off('child_removed', onRemoved);
+    userRoomsRef.off('child_added', onUserRoomAdded);
+    userRoomsRef.off('child_removed', onUserRoomRemoved);
+    Object.keys(roomCallbacks).forEach(detachRoomListener);
   };
 };
 
