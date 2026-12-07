@@ -251,6 +251,17 @@
             <div class="ad-empty" id="ad-ver-status" style="text-align:left;padding-top:10px;"></div>
           </div>
 
+          <div class="ad-card">
+            <div class="ad-card-title">ルーム購読索引（/user_rooms）の再構築</div>
+            <p class="ad-empty" style="text-align:left;padding:0 0 10px;">
+              「自分が参加しているトークIDだけ」を各クライアントが個別に購読する方式に切り替えるための索引。
+              新規作成・退出は今後自動で追従するが、今すでにあるトークを一度だけ反映させる必要がある。
+              何度実行しても安全（現在の/roomsの状態からその都度作り直すだけ）。
+            </p>
+            <button class="ad-csv-btn" id="ad-rebuild-index-btn" style="margin-left:0;">索引を再構築する</button>
+            <div class="ad-empty" id="ad-rebuild-status" style="text-align:left;padding-top:10px;"></div>
+          </div>
+
         </div>
       </div>
     </div>
@@ -550,6 +561,34 @@ const setVersion = async (key, inputId, currentId) => {
 };
 el('ad-ver-pwa-btn').addEventListener('click', () => setVersion('pwa', 'ad-ver-pwa-input', 'ad-ver-pwa-current'));
 el('ad-ver-widget-btn').addEventListener('click', () => setVersion('widget', 'ad-ver-widget-input', 'ad-ver-widget-current'));
+
+/* ---- /user_rooms 索引の再構築 ---- */
+el('ad-rebuild-index-btn').addEventListener('click', async () => {
+  const btn = el('ad-rebuild-index-btn');
+  const status = el('ad-rebuild-status');
+  btn.disabled = true;
+  status.textContent = '/roomsを読み込み中…';
+  try {
+    const snap = await firebase.database().ref('rooms').get();
+    const rooms = snap.val() || {};
+    const updates = {};
+    let roomCount = 0, entryCount = 0;
+    for (const [roomId, room] of Object.entries(rooms)) {
+      roomCount++;
+      for (const code of Object.keys(room.members || {})) {
+        updates[`/user_rooms/${code}/${roomId}`] = true;
+        entryCount++;
+      }
+    }
+    status.textContent = `${roomCount}トーク分、${entryCount}件の索引を書き込み中…`;
+    await firebase.database().ref().update(updates);
+    status.textContent = `完了: ${roomCount}トーク、${entryCount}件の索引を反映しました。`;
+  } catch (e) {
+    status.textContent = `失敗しました: ${e.message}`;
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 const loadStats = async () => {
   const firstLoad = el('ad-content').classList.contains('hidden');
