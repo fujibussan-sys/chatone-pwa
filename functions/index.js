@@ -4,7 +4,7 @@
  * onRequest / onValueCreated などを直接インポートして使う
  */
 const { onRequest } = require('firebase-functions/v2/https');
-const { onValueCreated } = require('firebase-functions/v2/database');
+const { onValueCreated, onValueWritten } = require('firebase-functions/v2/database');
 const { setGlobalOptions } = require('firebase-functions/v2');
 const { defineSecret } = require('firebase-functions/params');
 const admin = require('firebase-admin');
@@ -397,6 +397,42 @@ exports.onNewMessage = onValueCreated(
       android: { notification: { sound: 'default', channelId: 'chatone' } },
       apns:    { payload: { aps: { sound: 'default', badge: 1 } } },
     });
+    return null;
+  }
+);
+
+/* ============================================================
+ *  /user_rooms/{code}/{roomId} 索引の維持
+ *  クライアントは従来 /rooms 全体にリスナーを張っていたため、無関係な
+ *  トークの更新まで一旦ダウンロードしてから自分のものだけ使う実装に
+ *  なっており、これがRTDB転送量の大きな無駄になっていた(接続中の
+ *  全員に、本来2〜3人にしか関係ないトークの更新が配信されていた)。
+ *  各クライアントが「自分の入っているトークIDだけ」を知るための
+ *  軽量な索引をここで維持し、クライアント側はこの索引からIDを得て
+ *  トークごとに個別のリスナーを張る方式に変更する(別PRで対応)。
+ *  members自体が変わった時だけ発火するようパスを/rooms/{roomId}/members
+ *  に絞り、メッセージ送信のたびには発火しないようにしている。
+ * ============================================================ */
+exports.onRoomMembersChanged = onValueWritten(
+  {
+    ref: '/rooms/{roomId}/members',
+    instance: process.env.FIREBASE_DATABASE_INSTANCE,
+    region: 'asia-southeast1',
+  },
+  async (event) => {
+    const roomId = event.params.roomId;
+    const before = event.data.before.val() || {};
+    const after  = event.data.after.val()  || {};
+    const beforeKeys = new Set(Object.keys(before));
+    const afterKeys  = new Set(Object.keys(after));
+
+    const updates = {};
+    for (const key of afterKeys)  if (!beforeKeys.has(key)) updates[`/user_rooms/${key}/${roomId}`] = true;
+    for (const key of beforeKeys) if (!afterKeys.has(key))  updates[`/user_rooms/${key}/${roomId}`] = null;
+
+    if (Object.keys(updates).length) {
+      await admin.database().ref().update(updates);
+    }
     return null;
   }
 );
