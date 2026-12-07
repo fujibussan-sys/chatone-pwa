@@ -1,0 +1,46 @@
+name: Deploy Firebase Functions
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'functions/**'
+      - '.github/workflows/deploy-functions.yml'
+  workflow_dispatch: {}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Firebase CLI
+        run: npm install -g firebase-tools
+
+      - name: Install function dependencies
+        working-directory: functions
+        run: npm install
+
+      - name: Write service account key
+        env:
+          SA_KEY: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_KEY }}
+        run: echo "$SA_KEY" > "$RUNNER_TEMP/sa-key.json"
+
+      # kintoneFileProxy のように、リポジトリ管理下にない古い関数が本番に
+      # 残っている場合、`--only functions` を関数名で絞らずに実行すると
+      # 「ローカルにない関数を削除するか」の対話確認で非対話モードは中断
+      # してしまう。functions/index.js の exports と必ず一致させること。
+      - name: Deploy functions
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/sa-key.json
+        run: |
+          firebase deploy --project chatone-fujibussan --non-interactive \
+            --only functions:kintoneProxy,functions:kintoneFileUpload,functions:kintoneFileDownload,functions:kintoneAuth,functions:kintoneWidgetAuth,functions:onNewMessage,functions:onRoomMembersChanged,functions:adminStats
+
+      - name: Clean up key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/sa-key.json"
